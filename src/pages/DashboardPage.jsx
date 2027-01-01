@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Wallet,
   TrendingUp,
@@ -16,6 +16,7 @@ import IncomeExpenseLineChart from "../components/charts/IncomeExpenseLineChart"
 import ExpenseDonutChart from "../components/charts/ExpenseDonutChart";
 import EmptyState from "../components/common/EmptyState";
 import { formatCurrency } from "../data/constants";
+import { analyticsApi } from "../services/api";
 import {
   calculateTotals,
   filterByDateRange,
@@ -31,16 +32,56 @@ export default function DashboardPage({
   budgets,
   overallBudgetLimit,
   settings,
+  isAuthenticated,
   onAddTransaction,
   onNavigate,
   onLoadDemo,
 }) {
   const [dateRange, setDateRange] = useState("this-month");
+  const [serverSummary, setServerSummary] = useState(null);
+  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [summaryError, setSummaryError] = useState("");
+
+  // Fetch dashboard summary & chart data from Express + MongoDB when signed in
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setServerSummary(null);
+      setSummaryError("");
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingSummary(true);
+    setSummaryError("");
+
+    analyticsApi
+      .summary(dateRange)
+      .then((data) => {
+        if (!cancelled) setServerSummary(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setSummaryError(err.message || "Could not load dashboard summary.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSummary(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, dateRange, transactions]);
 
   const filtered = filterByDateRange(transactions, dateRange);
-  const { income, expenses, balance } = calculateTotals(filtered);
-  const categoryTotals = getCategoryTotals(filtered, "expense");
-  const monthlySeries = getMonthlySeries(transactions, 6);
+  const localTotals = calculateTotals(filtered);
+  const localCategories = getCategoryTotals(filtered, "expense");
+  const localSeries = getMonthlySeries(transactions, 6);
+
+  // Prefer backend-calculated analytics whenever available for real accounts
+  const { income, expenses, balance } = serverSummary?.totals || localTotals;
+  const categoryTotals = serverSummary?.expenseCategories || localCategories;
+  const monthlySeries = serverSummary?.monthlySeries || localSeries;
 
   // Budget progress is always calculated against the current calendar month
   const currentMonthKey = getCurrentMonthKey();
@@ -111,20 +152,29 @@ export default function DashboardPage({
         </div>
       </div>
 
+      {/* Backend loading/error status (non-intrusive) */}
+      {summaryError && (
+        <div className="alert alert-error" role="alert">
+          <span>{summaryError}</span>
+        </div>
+      )}
+
       {/* Empty welcome banner for brand-new users */}
-      {transactions.length === 0 && (
+      {transactions.length === 0 && !isLoadingSummary && (
         <div className="alert alert-info row-between">
           <span>
-            Your dashboard is clean and ready. Start by adding your first income or expense, or
-            optionally load temporary sample data to explore charts.
+            Your dashboard is clean and ready. Start by adding your first income or expense
+            {!isAuthenticated && ", or optionally load temporary sample data to explore charts"}.
           </span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onLoadDemo}
-          >
-            Try Sample Data
-          </button>
+          {!isAuthenticated && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onLoadDemo}
+            >
+              Try Sample Data
+            </button>
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, BarChart3, Percent, Calendar, Tag, Award } from "lucide-react";
 import SummaryCard from "../components/dashboard/SummaryCard";
 import MonthlyComparisonChart from "../components/charts/MonthlyComparisonChart";
@@ -8,6 +8,7 @@ import SimpleLineChart from "../components/charts/SimpleLineChart";
 import ProgressBar from "../components/common/ProgressBar";
 import EmptyState from "../components/common/EmptyState";
 import { formatCurrency } from "../data/constants";
+import { analyticsApi } from "../services/api";
 import {
   calculateTotals,
   downloadTransactionsCsv,
@@ -20,20 +21,45 @@ import {
 export default function AnalyticsPage({
   transactions,
   settings,
+  isAuthenticated,
   onNavigate,
   onNotify,
 }) {
   const [dateRange, setDateRange] = useState("last-6");
+  const [serverSummary, setServerSummary] = useState(null);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setServerSummary(null);
+      return;
+    }
+    let cancelled = false;
+    analyticsApi
+      .summary(dateRange)
+      .then((data) => {
+        if (!cancelled) setServerSummary(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, dateRange, transactions]);
 
   const filtered = filterByDateRange(transactions, dateRange);
-  const { income, expenses } = calculateTotals(filtered);
-  const savingsRate = income > 0 ? Math.round(((income - expenses) / income) * 100) : 0;
+  const localTotals = calculateTotals(filtered);
+  const { income, expenses } = serverSummary?.totals || localTotals;
+  const savingsRate =
+    serverSummary?.savingsRate !== undefined
+      ? serverSummary.savingsRate
+      : income > 0
+      ? Math.round(((income - expenses) / income) * 100)
+      : 0;
 
   const daysDivisor = Math.max(1, new Date().getDate());
   const avgDailyExpense = Math.round(expenses / (dateRange === "this-month" ? daysDivisor : 30));
 
-  const expenseCats = getCategoryTotals(filtered, "expense");
-  const incomeCats = getCategoryTotals(filtered, "income");
+  const expenseCats = serverSummary?.expenseCategories || getCategoryTotals(filtered, "expense");
+  const incomeCats = serverSummary?.incomeCategories || getCategoryTotals(filtered, "income");
   const highestExpenseCat = expenseCats[0];
   const primaryIncomeCat = incomeCats[0];
   const primaryIncomePct =
@@ -42,11 +68,13 @@ export default function AnalyticsPage({
       : 0;
 
   const monthCount = dateRange === "last-3" ? 3 : 6;
-  const monthlySeries = getMonthlySeries(transactions, monthCount);
-  const weeklyData = getWeeklySpending(transactions).map((w) => ({
-    label: w.label,
-    value: w.amount,
-  }));
+  const monthlySeries = serverSummary?.monthlySeries || getMonthlySeries(transactions, monthCount);
+  const weeklyData = (serverSummary?.weeklySpending || getWeeklySpending(transactions)).map(
+    (w) => ({
+      label: w.label,
+      value: w.amount,
+    })
+  );
 
   function handleDownload() {
     if (filtered.length === 0) {

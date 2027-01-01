@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Download, ShieldCheck, LogOut, Trash2, Lock } from "lucide-react";
+import { Download, ShieldCheck, LogOut, Trash2, Lock, Plus, Tag, X } from "lucide-react";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import { CURRENCIES, DATE_FORMATS, getInitials } from "../data/constants";
 import { downloadTransactionsCsv } from "../utils/finance";
@@ -8,8 +8,13 @@ export default function SettingsPage({
   user,
   settings,
   transactions,
+  categories = [],
+  isAuthenticated,
+  onCreateCategory,
+  onDeleteCategory,
   onUpdateProfile,
   onUpdateSettings,
+  onChangePassword,
   onLogout,
   onDeleteAllData,
   onNotify,
@@ -26,17 +31,38 @@ export default function SettingsPage({
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatType, setNewCatType] = useState("expense");
+  const [catError, setCatError] = useState("");
+
+  const customCategories = categories.filter((c) => !c.isDefault);
+
+  async function handleAddCategory(e) {
+    e.preventDefault();
+    setCatError("");
+    const trimmed = newCatName.trim();
+    if (!trimmed) {
+      setCatError("Please enter a category name.");
+      return;
+    }
+    try {
+      await onCreateCategory({ name: trimmed, type: newCatType });
+      setNewCatName("");
+    } catch (err) {
+      setCatError(err.message || "Could not add category.");
+    }
+  }
+
   const displayName = user?.name?.trim() || "Guest User";
   const displayEmail = user?.email?.trim() || "Not signed in yet";
 
-  function handleSaveProfile(e) {
+  async function handleSaveProfile(e) {
     e.preventDefault();
-    onUpdateProfile({ name: nameInput.trim(), email: emailInput.trim() });
-    setEditingProfile(false);
-    onNotify("Profile details updated locally.", "success");
+    const ok = await onUpdateProfile({ name: nameInput.trim(), email: emailInput.trim() });
+    if (ok !== false) setEditingProfile(false);
   }
 
-  function handlePasswordSubmit(e) {
+  async function handlePasswordSubmit(e) {
     e.preventDefault();
     setPwdMsg("");
     setPwdError("");
@@ -48,12 +74,19 @@ export default function SettingsPage({
       setPwdError("New password and confirmation do not match.");
       return;
     }
-    setPwdMsg(
-      "Password change UI validated. Actual password updates will work once backend authentication is connected."
-    );
-    setCurrentPwd("");
-    setNewPwd("");
-    setConfirmPwd("");
+    if (!isAuthenticated) {
+      setPwdMsg("Sign in with a real account to update your password in MongoDB.");
+      return;
+    }
+    try {
+      await onChangePassword({ currentPassword: currentPwd, newPassword: newPwd });
+      setPwdMsg("Password updated securely in the database.");
+      setCurrentPwd("");
+      setNewPwd("");
+      setConfirmPwd("");
+    } catch (err) {
+      setPwdError(err.message || "Unable to update password.");
+    }
   }
 
   function handleExportData() {
@@ -301,6 +334,78 @@ export default function SettingsPage({
         </div>
       </div>
 
+      {/* Custom Categories (MongoDB) */}
+      {isAuthenticated && (
+        <div className="card">
+          <div className="row-gap mb-3">
+            <Tag size={17} className="text-secondary" />
+            <div>
+              <h3 className="card-title">Custom Categories</h3>
+              <p className="text-muted text-xs">
+                Add your own income or expense categories. Default categories are protected.
+              </p>
+            </div>
+          </div>
+
+          {catError && <div className="alert alert-error mb-3">{catError}</div>}
+
+          <form className="filter-bar mb-3" onSubmit={handleAddCategory}>
+            <input
+              type="text"
+              className="form-input filter-search"
+              placeholder="e.g., Subscriptions, Pet Care, Bonus..."
+              value={newCatName}
+              onChange={(e) => setNewCatName(e.target.value)}
+            />
+            <select
+              className="form-select filter-select"
+              value={newCatType}
+              onChange={(e) => setNewCatType(e.target.value)}
+              aria-label="Category type"
+            >
+              <option value="expense">Expense</option>
+              <option value="income">Income</option>
+            </select>
+            <button type="submit" className="btn btn-primary btn-sm">
+              <Plus size={14} /> Add Category
+            </button>
+          </form>
+
+          {customCategories.length === 0 ? (
+            <p className="text-muted text-sm">
+              No custom categories yet. All 13 default categories are already loaded from MongoDB.
+            </p>
+          ) : (
+            <div className="row-gap">
+              {customCategories.map((cat) => (
+                <span
+                  key={cat.id}
+                  className={`badge ${cat.type === "income" ? "badge-income" : "badge-neutral"}`}
+                  style={{ padding: "5px 10px" }}
+                >
+                  {cat.name} ({cat.type})
+                  <button
+                    type="button"
+                    aria-label={`Delete ${cat.name}`}
+                    onClick={() => onDeleteCategory(cat.id)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "inherit",
+                      display: "inline-flex",
+                      padding: 0,
+                      marginLeft: 4,
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Privacy & Data Controls */}
       <div className="card">
         <div className="row-gap mb-2">
@@ -308,8 +413,8 @@ export default function SettingsPage({
           <h3 className="card-title">Privacy & Data Controls</h3>
         </div>
         <p className="text-secondary text-sm mb-3">
-          In this frontend stage, all data you enter stays only inside your browser's local
-          storage. No personal financial information is transmitted to external servers or AI APIs.
+          Your account, transactions, categories, budgets, goals, and notifications are stored
+          securely in MongoDB Atlas behind JWT authentication. API keys stay strictly on the server.
         </p>
 
         <div className="row-gap">

@@ -13,6 +13,8 @@ export default function TransactionFormPage({
   initialTransaction,
   presetType = "expense",
   currency = "INR",
+  incomeCategories = INCOME_CATEGORIES,
+  expenseCategories = EXPENSE_CATEGORIES,
   onSave,
   onCancel,
 }) {
@@ -26,7 +28,7 @@ export default function TransactionFormPage({
   const [date, setDate] = useState(initialTransaction?.date || getTodayISO());
   const [category, setCategory] = useState(
     initialTransaction?.category ||
-      (presetType === "income" ? INCOME_CATEGORIES[0] : EXPENSE_CATEGORIES[0])
+      (presetType === "income" ? incomeCategories[0] : expenseCategories[0])
   );
   const [paymentMethod, setPaymentMethod] = useState(
     initialTransaction?.paymentMethod || PAYMENT_METHODS[0]
@@ -34,12 +36,12 @@ export default function TransactionFormPage({
   const [description, setDescription] = useState(initialTransaction?.description || "");
   const [errors, setErrors] = useState({});
 
-  const categories = type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const categories = type === "income" ? incomeCategories : expenseCategories;
   const currencySymbol = (CURRENCIES[currency] || CURRENCIES.INR).symbol;
 
   function handleTypeChange(nextType) {
     setType(nextType);
-    const nextList = nextType === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    const nextList = nextType === "income" ? incomeCategories : expenseCategories;
     if (!nextList.includes(category)) {
       setCategory(nextList[0]);
     }

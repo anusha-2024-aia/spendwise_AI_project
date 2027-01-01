@@ -13,6 +13,7 @@ export default function BudgetsPage({
   budgets,
   overallBudgetLimit,
   settings,
+  expenseCategories = EXPENSE_CATEGORIES,
   onSetOverallBudget,
   onSaveBudget,
   onDeleteBudget,
@@ -22,7 +23,7 @@ export default function BudgetsPage({
 
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [editingBudget, setEditingBudget] = useState(null);
-  const [categoryInput, setCategoryInput] = useState(EXPENSE_CATEGORIES[0]);
+  const [categoryInput, setCategoryInput] = useState(expenseCategories[0]);
   const [limitInput, setLimitInput] = useState("");
   const [formError, setFormError] = useState("");
 
@@ -47,8 +48,8 @@ export default function BudgetsPage({
   function openAddBudget() {
     setEditingBudget(null);
     const unusedCat =
-      EXPENSE_CATEGORIES.find((cat) => !budgets.some((b) => b.category === cat)) ||
-      EXPENSE_CATEGORIES[0];
+      expenseCategories.find((cat) => !budgets.some((b) => b.category === cat)) ||
+      expenseCategories[0];
     setCategoryInput(unusedCat);
     setLimitInput("");
     setFormError("");
@@ -196,7 +197,8 @@ export default function BudgetsPage({
       ) : (
         <div className="grid-3">
           {budgets.map((budget) => {
-            const spent = categorySpentMap[budget.category] || 0;
+            const spent =
+              budget.spent !== undefined ? budget.spent : categorySpentMap[budget.category] || 0;
             const status = getBudgetStatus(spent, budget.limit);
             const diff = budget.limit - spent;
 
@@ -309,7 +311,7 @@ export default function BudgetsPage({
               disabled={Boolean(editingBudget)}
               onChange={(e) => setCategoryInput(e.target.value)}
             >
-              {EXPENSE_CATEGORIES.map((cat) => (
+              {expenseCategories.map((cat) => (
                 <option key={cat} value={cat}>
                   {cat}
                 </option>

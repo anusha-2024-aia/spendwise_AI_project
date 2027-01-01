@@ -22,36 +22,123 @@ import SavingsGoalsPage from "./pages/SavingsGoalsPage";
 import NotificationsPage from "./pages/NotificationsPage";
 import SettingsPage from "./pages/SettingsPage";
 
-import { DEFAULT_SETTINGS, formatCurrency } from "./data/constants";
+import {
+  DEFAULT_SETTINGS,
+  EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
+  formatCurrency,
+} from "./data/constants";
 import { createDemoData } from "./data/sampleData";
 import { clearLocalState, loadLocalState, saveLocalState } from "./data/storage";
 import { getCurrentMonthKey, getMonthKey } from "./utils/finance";
+import {
+  authApi,
+  budgetsApi,
+  categoriesApi,
+  getAuthToken,
+  goalsApi,
+  notificationsApi,
+  setAuthToken,
+  transactionsApi,
+} from "./services/api";
+
+const PUBLIC_PAGES = ["landing", "login", "signup"];
 
 export default function App() {
-  // Restore previous local demo session if the user saved entries earlier
-  const saved = loadLocalState();
+  const savedToken = getAuthToken();
+  const savedLocal = !savedToken ? loadLocalState() : null;
 
   const [currentPage, setCurrentPage] = useState("landing");
-  const [user, setUser] = useState(saved?.user || { name: "", email: "" });
-  const [transactions, setTransactions] = useState(saved?.transactions || []);
-  const [budgets, setBudgets] = useState(saved?.budgets || []);
-  const [overallBudgetLimit, setOverallBudgetLimit] = useState(saved?.overallBudgetLimit || 0);
-  const [goals, setGoals] = useState(saved?.goals || []);
-  const [notifications, setNotifications] = useState(saved?.notifications || []);
-  const [settings, setSettings] = useState({ ...DEFAULT_SETTINGS, ...(saved?.settings || {}) });
-  const [isDemoMode, setIsDemoMode] = useState(Boolean(saved?.isDemoMode));
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(Boolean(savedToken));
+  const [user, setUser] = useState(savedLocal?.user || { name: "", email: "" });
+  const [transactions, setTransactions] = useState(savedLocal?.transactions || []);
+  const [categories, setCategories] = useState([]);
+  const [budgets, setBudgets] = useState(savedLocal?.budgets || []);
+  const [overallBudgetLimit, setOverallBudgetLimit] = useState(savedLocal?.overallBudgetLimit || 0);
+  const [goals, setGoals] = useState(savedLocal?.goals || []);
+  const [notifications, setNotifications] = useState(savedLocal?.notifications || []);
+  const [settings, setSettings] = useState({ ...DEFAULT_SETTINGS, ...(savedLocal?.settings || {}) });
+  const [isDemoMode, setIsDemoMode] = useState(Boolean(savedLocal?.isDemoMode));
 
   // State used when opening the standalone Add / Edit Transaction screen
   const [editingTransaction, setEditingTransaction] = useState(null);
   const [presetType, setPresetType] = useState("expense");
   const [returnPage, setReturnPage] = useState("overview");
 
-  // Toast feedback message
   const [toast, setToast] = useState(null);
 
   function showToast(message, type = "info") {
     setToast({ message, type });
   }
+
+  // Fetch all user records from MongoDB once authenticated
+  async function loadUserWorkspace() {
+    const [txRes, catRes, budgetRes, goalRes, notifRes] = await Promise.all([
+      transactionsApi.list(),
+      categoriesApi.list(),
+      budgetsApi.list(),
+      goalsApi.list(),
+      notificationsApi.list(),
+    ]);
+    setTransactions(txRes.transactions || []);
+    setCategories(catRes.categories || []);
+    setBudgets(budgetRes.budgets || []);
+    setOverallBudgetLimit(budgetRes.overallBudgetLimit || 0);
+    setGoals(goalRes.goals || []);
+    setNotifications(notifRes.notifications || []);
+    setIsDemoMode(false);
+  }
+
+  // Centralized navigation guard: prevents accessing protected pages while logged out
+  function handleNavigate(pageId) {
+    if (!isAuthenticated && !PUBLIC_PAGES.includes(pageId)) {
+      setCurrentPage("login");
+      showToast("Please log in to access your workspace.", "info");
+      return;
+    }
+    setCurrentPage(pageId);
+  }
+
+  // Restore real JWT session on page refresh if a token exists
+  useEffect(() => {
+    if (!savedToken) {
+      setIsCheckingAuth(false);
+      return;
+    }
+    authApi
+      .me()
+      .then(async ({ user: serverUser }) => {
+        setUser({ name: serverUser.name, email: serverUser.email });
+        setSettings({ ...DEFAULT_SETTINGS, ...(serverUser.settings || {}) });
+        setOverallBudgetLimit(serverUser.overallBudgetLimit || 0);
+        setIsAuthenticated(true);
+        await loadUserWorkspace();
+        setCurrentPage("overview");
+      })
+      .catch((err) => {
+        setAuthToken(null);
+        setIsAuthenticated(false);
+        setUser({ name: "", email: "" });
+        setTransactions([]);
+        setCategories([]);
+        setBudgets([]);
+        setOverallBudgetLimit(0);
+        setGoals([]);
+        setNotifications([]);
+        setCurrentPage("login");
+        showToast(
+          err?.status === 401
+            ? "Your session expired. Please log in again."
+            : err?.message || "Could not verify your session. Please log in.",
+          "error"
+        );
+      })
+      .finally(() => {
+        setIsCheckingAuth(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Auto-hide toast after 3.2 seconds
   useEffect(() => {
@@ -65,8 +152,9 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", settings.theme);
   }, [settings.theme]);
 
-  // Save current frontend state locally so browser refreshes preserve user work
+  // Save locally ONLY when user is in unauthenticated guest preview mode
   useEffect(() => {
+    if (isAuthenticated) return;
     saveLocalState({
       user,
       transactions,
@@ -77,10 +165,19 @@ export default function App() {
       settings,
       isDemoMode,
     });
-  }, [user, transactions, budgets, overallBudgetLimit, goals, notifications, settings, isDemoMode]);
+  }, [
+    isAuthenticated,
+    user,
+    transactions,
+    budgets,
+    overallBudgetLimit,
+    goals,
+    notifications,
+    settings,
+    isDemoMode,
+  ]);
 
-  // Helper to create real notifications only when user actions trigger a condition
-  function pushNotification(type, title, message) {
+  function pushLocalNotification(type, title, message) {
     if (!settings.budgetAlerts && type === "budget") return;
     setNotifications((prev) => [
       {
@@ -95,27 +192,49 @@ export default function App() {
     ]);
   }
 
-  // Auth handlers (local frontend demonstration only)
-  function handleSignup({ name, email }) {
-    setUser({ name, email });
+  // Real backend authentication handlers
+  async function handleSignup({ name, email, password }) {
+    const { token, user: newUser } = await authApi.register({ name, email, password });
+    setAuthToken(token);
+    setUser({ name: newUser.name, email: newUser.email });
+    setSettings({ ...DEFAULT_SETTINGS, ...(newUser.settings || {}) });
+    setIsAuthenticated(true);
+    await loadUserWorkspace();
     setCurrentPage("overview");
-    showToast(`Welcome to SpendWise AI, ${name}!`, "success");
+    showToast(`Welcome to SpendWise AI, ${newUser.name}!`, "success");
   }
 
-  function handleLogin({ email }) {
-    setUser((prev) => ({
-      name: prev.name || email.split("@")[0],
-      email,
-    }));
+  async function handleLogin({ email, password, rememberMe }) {
+    const { token, user: loggedUser } = await authApi.login({ email, password, rememberMe });
+    setAuthToken(token);
+    setUser({ name: loggedUser.name, email: loggedUser.email });
+    setSettings({ ...DEFAULT_SETTINGS, ...(loggedUser.settings || {}) });
+    setIsAuthenticated(true);
+    await loadUserWorkspace();
     setCurrentPage("overview");
-    showToast("Signed in to your local workspace.", "success");
+    showToast(`Welcome back, ${loggedUser.name}!`, "success");
   }
 
   function handleLogout() {
+    setAuthToken(null);
+    setIsAuthenticated(false);
+    setUser({ name: "", email: "" });
+    setTransactions([]);
+    setCategories([]);
+    setBudgets([]);
+    setOverallBudgetLimit(0);
+    setGoals([]);
+    setNotifications([]);
+    setSettings(DEFAULT_SETTINGS);
+    setIsDemoMode(false);
+    setEditingTransaction(null);
+    setPresetType("expense");
+    setReturnPage("overview");
     setCurrentPage("landing");
+    showToast("Signed out successfully.", "info");
   }
 
-  // Open standalone Add / Edit Transaction view
+  // Standalone Add / Edit Transaction navigation
   function openAddTransaction(type = "expense", fromPage = "overview") {
     setEditingTransaction(null);
     setPresetType(type);
@@ -130,18 +249,42 @@ export default function App() {
     setCurrentPage("transaction-form");
   }
 
-  // Save new or edited transaction + check budget alerts
-  function handleSaveTransaction(tx) {
+  // Save new or edited transaction (MongoDB when authenticated, local state in guest mode)
+  async function handleSaveTransaction(tx) {
     const isEdit = transactions.some((item) => item.id === tx.id);
+
+    if (isAuthenticated) {
+      try {
+        if (isEdit) {
+          const { transaction } = await transactionsApi.update(tx.id, tx);
+          setTransactions((prev) => prev.map((item) => (item.id === tx.id ? transaction : item)));
+        } else {
+          const { transaction } = await transactionsApi.create(tx);
+          setTransactions((prev) => [transaction, ...prev]);
+        }
+        // Refresh server-generated budget notifications and live spent totals
+        const [notifRes, budgetRes] = await Promise.all([
+          notificationsApi.list(),
+          budgetsApi.list(),
+        ]);
+        setNotifications(notifRes.notifications || []);
+        setBudgets(budgetRes.budgets || []);
+        setCurrentPage(returnPage);
+        showToast(isEdit ? "Transaction saved to database." : "Transaction added to database.", "success");
+      } catch (err) {
+        showToast(err.message || "Could not save transaction.", "error");
+      }
+      return;
+    }
+
     const updatedList = isEdit
       ? transactions.map((item) => (item.id === tx.id ? tx : item))
       : [tx, ...transactions];
 
     setTransactions(updatedList);
     setCurrentPage(returnPage);
-    showToast(isEdit ? "Transaction updated." : "Transaction added.", "success");
+    showToast(isEdit ? "Transaction updated locally." : "Transaction added locally.", "success");
 
-    // Check category budget alert if an expense was added for the current month
     if (tx.type === "expense" && getMonthKey(tx.date) === getCurrentMonthKey()) {
       const catBudget = budgets.find((b) => b.category === tx.category);
       if (catBudget) {
@@ -155,77 +298,175 @@ export default function App() {
           .reduce((sum, item) => sum + Number(item.amount), 0);
         const pct = Math.round((spent / catBudget.limit) * 100);
         if (pct > 100) {
-          pushNotification(
+          pushLocalNotification(
             "budget",
             `${tx.category} Budget Exceeded`,
-            `You have spent ${formatCurrency(spent, settings.currency)} against your ${formatCurrency(
-              catBudget.limit,
-              settings.currency
-            )} limit (${pct}%).`
+            `You have spent ${formatCurrency(spent, settings.currency)} against your ${formatCurrency(catBudget.limit, settings.currency)} limit (${pct}%).`
           );
         } else if (pct >= 80) {
-          pushNotification(
+          pushLocalNotification(
             "budget",
             `${tx.category} Approaching Limit`,
-            `You have used ${pct}% of your ${formatCurrency(
-              catBudget.limit,
-              settings.currency
-            )} ${tx.category} budget.`
+            `You have used ${pct}% of your ${formatCurrency(catBudget.limit, settings.currency)} ${tx.category} budget.`
           );
         }
       }
     }
   }
 
-  function handleDeleteTransaction(id) {
+  async function handleDeleteTransaction(id) {
+    if (isAuthenticated) {
+      try {
+        await transactionsApi.remove(id);
+        setTransactions((prev) => prev.filter((item) => item.id !== id));
+        const budgetRes = await budgetsApi.list();
+        setBudgets(budgetRes.budgets || []);
+        showToast("Transaction deleted from database.", "success");
+      } catch (err) {
+        showToast(err.message || "Could not delete transaction.", "error");
+      }
+      return;
+    }
     setTransactions((prev) => prev.filter((item) => item.id !== id));
     showToast("Transaction deleted.", "success");
   }
 
+  // Category handlers (MongoDB custom categories)
+  async function handleCreateCategory({ name, type }) {
+    if (!isAuthenticated) return;
+    const { category } = await categoriesApi.create({ name, type });
+    setCategories((prev) => [...prev, category]);
+    showToast(`Category "${category.name}" added.`, "success");
+  }
+
+  async function handleDeleteCategory(id) {
+    if (!isAuthenticated) return;
+    try {
+      await categoriesApi.remove(id);
+      setCategories((prev) => prev.filter((c) => c.id !== id));
+      showToast("Custom category deleted.", "success");
+    } catch (err) {
+      showToast(err.message || "Could not delete category.", "error");
+    }
+  }
+
   // Budget handlers
-  function handleSaveBudget(budget) {
+  async function handleSaveBudget(budget) {
     const exists = budgets.some((b) => b.id === budget.id);
+    if (isAuthenticated) {
+      try {
+        if (exists) {
+          const { budget: updated } = await budgetsApi.update(budget.id, { limit: budget.limit });
+          setBudgets((prev) => prev.map((b) => (b.id === budget.id ? updated : b)));
+        } else {
+          const { budget: created } = await budgetsApi.create({
+            category: budget.category,
+            limit: budget.limit,
+          });
+          setBudgets((prev) => [...prev, created]);
+        }
+        showToast(exists ? "Budget updated." : "Budget created.", "success");
+      } catch (err) {
+        showToast(err.message || "Could not save budget.", "error");
+      }
+      return;
+    }
     setBudgets((prev) =>
       exists ? prev.map((b) => (b.id === budget.id ? budget : b)) : [...prev, budget]
     );
     showToast(exists ? "Budget updated." : "Budget created.", "success");
   }
 
-  function handleDeleteBudget(id) {
+  async function handleDeleteBudget(id) {
+    if (isAuthenticated) {
+      try {
+        await budgetsApi.remove(id);
+        setBudgets((prev) => prev.filter((b) => b.id !== id));
+        showToast("Budget deleted.", "success");
+      } catch (err) {
+        showToast(err.message || "Could not delete budget.", "error");
+      }
+      return;
+    }
     setBudgets((prev) => prev.filter((b) => b.id !== id));
     showToast("Budget deleted.", "success");
   }
 
-  function handleSetOverallBudget(limit) {
+  async function handleSetOverallBudget(limit) {
+    if (isAuthenticated) {
+      try {
+        const res = await budgetsApi.setOverall(limit);
+        setOverallBudgetLimit(res.overallBudgetLimit);
+        showToast("Overall monthly budget updated.", "success");
+      } catch (err) {
+        showToast(err.message || "Could not update overall budget.", "error");
+      }
+      return;
+    }
     setOverallBudgetLimit(limit);
     showToast("Overall monthly budget updated.", "success");
   }
 
   // Savings goal handlers
-  function handleSaveGoal(goal) {
+  async function handleSaveGoal(goal) {
     const exists = goals.some((g) => g.id === goal.id);
+    if (isAuthenticated) {
+      try {
+        if (exists) {
+          const { goal: updated } = await goalsApi.update(goal.id, goal);
+          setGoals((prev) => prev.map((g) => (g.id === goal.id ? updated : g)));
+        } else {
+          const { goal: created } = await goalsApi.create(goal);
+          setGoals((prev) => [created, ...prev]);
+        }
+        showToast(exists ? "Savings goal updated." : "Savings goal created.", "success");
+      } catch (err) {
+        showToast(err.message || "Could not save savings goal.", "error");
+      }
+      return;
+    }
     setGoals((prev) => (exists ? prev.map((g) => (g.id === goal.id ? goal : g)) : [...prev, goal]));
     showToast(exists ? "Savings goal updated." : "Savings goal created.", "success");
   }
 
-  function handleDeleteGoal(id) {
+  async function handleDeleteGoal(id) {
+    if (isAuthenticated) {
+      try {
+        await goalsApi.remove(id);
+        setGoals((prev) => prev.filter((g) => g.id !== id));
+        showToast("Savings goal deleted.", "success");
+      } catch (err) {
+        showToast(err.message || "Could not delete goal.", "error");
+      }
+      return;
+    }
     setGoals((prev) => prev.filter((g) => g.id !== id));
     showToast("Savings goal deleted.", "success");
   }
 
-  function handleContributeGoal(id, amount) {
+  async function handleContributeGoal(id, amount) {
+    if (isAuthenticated) {
+      try {
+        const { goal: updated } = await goalsApi.contribute(id, amount);
+        setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
+        const notifRes = await notificationsApi.list();
+        setNotifications(notifRes.notifications || []);
+        showToast(`Added ${formatCurrency(amount, settings.currency)} to savings goal.`, "success");
+      } catch (err) {
+        showToast(err.message || "Could not add contribution.", "error");
+      }
+      return;
+    }
+
     setGoals((prev) =>
       prev.map((goal) => {
         if (goal.id !== id) return goal;
         const nextAmount = goal.currentAmount + amount;
         if (goal.currentAmount < goal.targetAmount && nextAmount >= goal.targetAmount) {
-          pushNotification(
+          pushLocalNotification(
             "goal",
             `Goal Completed: ${goal.name}`,
-            `Congratulations! You reached your target of ${formatCurrency(
-              goal.targetAmount,
-              settings.currency
-            )}.`
+            `Congratulations! You reached your target of ${formatCurrency(goal.targetAmount, settings.currency)}.`
           );
         }
         return { ...goal, currentAmount: nextAmount };
@@ -235,17 +476,72 @@ export default function App() {
   }
 
   // Notifications handlers
-  function handleMarkAsRead(id) {
+  async function handleMarkAsRead(id) {
+    if (isAuthenticated) {
+      try {
+        await notificationsApi.markRead(id);
+      } catch {
+        // Keep optimistic UI consistent only if API succeeds
+        return;
+      }
+    }
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
   }
 
-  function handleMarkAllRead() {
+  async function handleMarkAllRead() {
+    if (isAuthenticated) {
+      try {
+        await notificationsApi.markAllRead();
+      } catch (err) {
+        showToast(err.message || "Could not update notifications.", "error");
+        return;
+      }
+    }
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     showToast("All notifications marked as read.", "success");
   }
 
-  // Optional demonstration data toggle (never loaded by default)
+  // Profile & settings handlers
+  async function handleUpdateProfile(updates) {
+    if (isAuthenticated) {
+      try {
+        const { user: updated } = await authApi.updateProfile(updates);
+        setUser({ name: updated.name, email: updated.email });
+        showToast("Profile updated in database.", "success");
+        return true;
+      } catch (err) {
+        showToast(err.message || "Could not update profile.", "error");
+        return false;
+      }
+    }
+    setUser((prev) => ({ ...prev, ...updates }));
+    showToast("Profile updated locally.", "success");
+    return true;
+  }
+
+  async function handleUpdateSettings(updates) {
+    const nextSettings = { ...settings, ...updates };
+    setSettings(nextSettings);
+    if (isAuthenticated) {
+      try {
+        await authApi.updateSettings(updates);
+      } catch (err) {
+        showToast(err.message || "Could not save preferences.", "error");
+      }
+    }
+  }
+
+  async function handleChangePassword(payload) {
+    await authApi.changePassword(payload);
+    showToast("Password changed successfully.", "success");
+  }
+
+  // Optional demo data toggle (available in guest preview mode only)
   function handleLoadDemo() {
+    if (isAuthenticated) {
+      showToast("Demo data is disabled while signed into your real account.", "info");
+      return;
+    }
     const demo = createDemoData();
     setTransactions(demo.transactions);
     setBudgets(demo.budgets);
@@ -253,7 +549,7 @@ export default function App() {
     setGoals(demo.goals);
     setNotifications(demo.notifications);
     setIsDemoMode(true);
-    showToast("Temporary sample data loaded for preview.", "info");
+    showToast("Temporary sample data loaded for guest preview.", "info");
   }
 
   function handleClearDemo() {
@@ -266,10 +562,21 @@ export default function App() {
     showToast("Sample data cleared. Workspace reset to empty.", "success");
   }
 
-  function handleDeleteAllData() {
+  async function handleDeleteAllData() {
+    if (isAuthenticated) {
+      try {
+        await authApi.deleteAccount();
+        setAuthToken(null);
+        setIsAuthenticated(false);
+      } catch (err) {
+        showToast(err.message || "Could not delete account.", "error");
+        return;
+      }
+    }
     clearLocalState();
     setUser({ name: "", email: "" });
     setTransactions([]);
+    setCategories([]);
     setBudgets([]);
     setOverallBudgetLimit(0);
     setGoals([]);
@@ -277,18 +584,42 @@ export default function App() {
     setSettings(DEFAULT_SETTINGS);
     setIsDemoMode(false);
     setCurrentPage("landing");
-    showToast("All local data has been deleted.", "success");
+    showToast("Account data deleted.", "success");
   }
+
+  const incomeCategories =
+    categories.filter((c) => c.type === "income").length > 0
+      ? categories.filter((c) => c.type === "income").map((c) => c.name)
+      : INCOME_CATEGORIES;
+  const expenseCategories =
+    categories.filter((c) => c.type === "expense").length > 0
+      ? categories.filter((c) => c.type === "expense").map((c) => c.name)
+      : EXPENSE_CATEGORIES;
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  // Render public / standalone routes without sidebar shell
+  // Prevent landing page flash while verifying an existing JWT session on refresh
+  if (isCheckingAuth) {
+    return (
+      <div className="auth-page" role="status" aria-live="polite">
+        <div className="auth-card" style={{ textAlign: "center", padding: "32px 24px" }}>
+          <h2 className="card-title" style={{ marginBottom: 8 }}>
+            Restoring your session...
+          </h2>
+          <p className="text-muted text-sm">
+            Verifying your account with SpendWise AI.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (currentPage === "landing") {
     return (
       <>
         <LandingPage
-          onNavigate={setCurrentPage}
-          onOpenDemoApp={() => setCurrentPage("overview")}
+          onNavigate={handleNavigate}
+          onOpenDemoApp={() => handleNavigate("overview")}
         />
         <Toast toast={toast} onClose={() => setToast(null)} />
       </>
@@ -298,7 +629,7 @@ export default function App() {
   if (currentPage === "signup") {
     return (
       <>
-        <SignupPage onSignup={handleSignup} onNavigate={setCurrentPage} />
+        <SignupPage onSignup={handleSignup} onNavigate={handleNavigate} />
         <Toast toast={toast} onClose={() => setToast(null)} />
       </>
     );
@@ -307,7 +638,17 @@ export default function App() {
   if (currentPage === "login") {
     return (
       <>
-        <LoginPage onLogin={handleLogin} onNavigate={setCurrentPage} />
+        <LoginPage onLogin={handleLogin} onNavigate={handleNavigate} />
+        <Toast toast={toast} onClose={() => setToast(null)} />
+      </>
+    );
+  }
+
+  // Final safety guard so protected views never render without authentication
+  if (!isAuthenticated) {
+    return (
+      <>
+        <LoginPage onLogin={handleLogin} onNavigate={handleNavigate} />
         <Toast toast={toast} onClose={() => setToast(null)} />
       </>
     );
@@ -320,6 +661,8 @@ export default function App() {
           initialTransaction={editingTransaction}
           presetType={presetType}
           currency={settings.currency}
+          incomeCategories={incomeCategories}
+          expenseCategories={expenseCategories}
           onSave={handleSaveTransaction}
           onCancel={() => setCurrentPage(returnPage)}
         />
@@ -338,8 +681,9 @@ export default function App() {
             budgets={budgets}
             overallBudgetLimit={overallBudgetLimit}
             settings={settings}
+            isAuthenticated={isAuthenticated}
             onAddTransaction={openAddTransaction}
-            onNavigate={setCurrentPage}
+            onNavigate={handleNavigate}
             onLoadDemo={handleLoadDemo}
           />
         );
@@ -348,6 +692,9 @@ export default function App() {
           <TransactionsPage
             transactions={transactions}
             settings={settings}
+            isAuthenticated={isAuthenticated}
+            incomeCategories={incomeCategories}
+            expenseCategories={expenseCategories}
             onAddTransaction={openAddTransaction}
             onEditTransaction={openEditTransaction}
             onDeleteTransaction={handleDeleteTransaction}
@@ -358,6 +705,7 @@ export default function App() {
           <IncomePage
             transactions={transactions}
             settings={settings}
+            incomeCategories={incomeCategories}
             onAddTransaction={openAddTransaction}
             onEditTransaction={openEditTransaction}
             onDeleteTransaction={handleDeleteTransaction}
@@ -369,6 +717,7 @@ export default function App() {
             transactions={transactions}
             overallBudgetLimit={overallBudgetLimit}
             settings={settings}
+            expenseCategories={expenseCategories}
             onAddTransaction={openAddTransaction}
             onEditTransaction={openEditTransaction}
             onDeleteTransaction={handleDeleteTransaction}
@@ -381,6 +730,7 @@ export default function App() {
             budgets={budgets}
             overallBudgetLimit={overallBudgetLimit}
             settings={settings}
+            expenseCategories={expenseCategories}
             onSetOverallBudget={handleSetOverallBudget}
             onSaveBudget={handleSaveBudget}
             onDeleteBudget={handleDeleteBudget}
@@ -391,7 +741,8 @@ export default function App() {
           <AnalyticsPage
             transactions={transactions}
             settings={settings}
-            onNavigate={setCurrentPage}
+            isAuthenticated={isAuthenticated}
+            onNavigate={handleNavigate}
             onNotify={showToast}
           />
         );
@@ -402,7 +753,8 @@ export default function App() {
             budgets={budgets}
             overallBudgetLimit={overallBudgetLimit}
             settings={settings}
-            onNavigate={setCurrentPage}
+            isAuthenticated={isAuthenticated}
+            onNavigate={handleNavigate}
           />
         );
       case "ai-insights":
@@ -411,7 +763,8 @@ export default function App() {
             transactions={transactions}
             budgets={budgets}
             settings={settings}
-            onNavigate={setCurrentPage}
+            isAuthenticated={isAuthenticated}
+            onNavigate={handleNavigate}
           />
         );
       case "predictions":
@@ -420,7 +773,8 @@ export default function App() {
             transactions={transactions}
             overallBudgetLimit={overallBudgetLimit}
             settings={settings}
-            onNavigate={setCurrentPage}
+            isAuthenticated={isAuthenticated}
+            onNavigate={handleNavigate}
             onLoadDemo={handleLoadDemo}
           />
         );
@@ -448,8 +802,13 @@ export default function App() {
             user={user}
             settings={settings}
             transactions={transactions}
-            onUpdateProfile={(updates) => setUser((prev) => ({ ...prev, ...updates }))}
-            onUpdateSettings={(updates) => setSettings((prev) => ({ ...prev, ...updates }))}
+            categories={categories}
+            isAuthenticated={isAuthenticated}
+            onCreateCategory={handleCreateCategory}
+            onDeleteCategory={handleDeleteCategory}
+            onUpdateProfile={handleUpdateProfile}
+            onUpdateSettings={handleUpdateSettings}
+            onChangePassword={handleChangePassword}
             onLogout={handleLogout}
             onDeleteAllData={handleDeleteAllData}
             onNotify={showToast}
@@ -464,7 +823,7 @@ export default function App() {
     <>
       <AppLayout
         currentPage={currentPage}
-        onNavigate={setCurrentPage}
+        onNavigate={handleNavigate}
         user={user}
         unreadCount={unreadCount}
         isDemoMode={isDemoMode}

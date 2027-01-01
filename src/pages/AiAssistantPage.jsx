@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Sparkles, Send, ArrowRight, AlertCircle } from "lucide-react";
+import { aiApi } from "../services/api";
 import { generateDemoAiReply } from "../utils/finance";
 
 const SUGGESTED_QUESTIONS = [
@@ -16,20 +17,23 @@ export default function AiAssistantPage({
   budgets,
   overallBudgetLimit,
   settings,
+  isAuthenticated,
   onNavigate,
 }) {
   const [messages, setMessages] = useState([
     {
       id: "welcome",
       role: "assistant",
-      text: "Welcome to the SpendWise AI Assistant preview. Ask a question about your recorded transactions, budgets, or spending habits. (Note: Responses currently use local frontend logic as a demonstration — live Gemini API integration will be added in the backend phase.)",
+      text: isAuthenticated
+        ? "Welcome to SpendWise AI Assistant! Ask a question about your recorded MongoDB transactions, budgets, or spending habits."
+        : "Welcome to the SpendWise AI Assistant preview. Sign in to use the live Gemini AI backend, or ask a question below using local demo logic.",
     },
   ]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  function sendQuestion(rawQuestion) {
+  async function sendQuestion(rawQuestion) {
     const question = rawQuestion.trim();
     if (!question || isLoading) return;
 
@@ -41,9 +45,14 @@ export default function AiAssistantPage({
     ]);
     setIsLoading(true);
 
-    // Simulated brief response delay to demonstrate loading state
-    setTimeout(() => {
-      try {
+    try {
+      if (isAuthenticated) {
+        const { reply } = await aiApi.chat(question);
+        setMessages((prev) => [
+          ...prev,
+          { id: `a-${Date.now()}`, role: "assistant", text: reply, source: "gemini" },
+        ]);
+      } else {
         const reply = generateDemoAiReply(
           question,
           transactions,
@@ -53,14 +62,14 @@ export default function AiAssistantPage({
         );
         setMessages((prev) => [
           ...prev,
-          { id: `a-${Date.now()}`, role: "assistant", text: reply },
+          { id: `a-${Date.now()}`, role: "assistant", text: reply, source: "demo" },
         ]);
-      } catch {
-        setErrorMsg("Unable to generate a demo response right now. Please try again.");
-      } finally {
-        setIsLoading(false);
       }
-    }, 450);
+    } catch (err) {
+      setErrorMsg(err.message || "Unable to reach AI assistant right now. Please try again.");
+    } finally {
+      setIsLoading(false);
+    }
   }
 
   function handleSubmit(e) {
@@ -77,7 +86,9 @@ export default function AiAssistantPage({
             Frontend demonstration interface — ready for future Gemini API integration.
           </p>
         </div>
-        <span className="badge badge-warning">Demo Mode (No Live AI API Yet)</span>
+        <span className={`badge ${isAuthenticated ? "badge-income" : "badge-warning"}`}>
+          {isAuthenticated ? "Connected to Gemini API Route" : "Demo Mode (Sign In for Live AI)"}
+        </span>
       </div>
 
       <div className="grid-ai-layout">
@@ -120,7 +131,7 @@ export default function AiAssistantPage({
                     className="text-xs font-semibold mb-1"
                     style={{ color: "var(--color-accent)" }}
                   >
-                    Demo Assistant
+                    {msg.source === "gemini" ? "SpendWise Gemini AI" : "Demo Assistant"}
                   </div>
                 )}
                 {msg.text}

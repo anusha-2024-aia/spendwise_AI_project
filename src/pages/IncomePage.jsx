@@ -17,6 +17,7 @@ import {
 export default function IncomePage({
   transactions,
   settings,
+  incomeCategories = INCOME_CATEGORIES,
   onAddTransaction,
   onEditTransaction,
   onDeleteTransaction,
@@ -128,7 +129,7 @@ export default function IncomePage({
             </div>
           </div>
           <div className="stack-sm">
-            {INCOME_CATEGORIES.map((cat) => {
+            {incomeCategories.map((cat) => {
               const amount = sources.find((s) => s.category === cat)?.amount || 0;
               const pct = totalIncome > 0 ? Math.round((amount / totalIncome) * 100) : 0;
               return (

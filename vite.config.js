@@ -6,5 +6,12 @@ export default defineConfig({
   server: {
     port: 5173,
     open: false,
+    proxy: {
+      // Forwards /api/* requests to Express during development (avoids CORS issues)
+      "/api": {
+        target: "http://localhost:5000",
+        changeOrigin: true,
+      },
+    },
   },
 });

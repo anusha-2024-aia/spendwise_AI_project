@@ -1,16 +1,59 @@
+import { useEffect, useState } from "react";
 import { Lightbulb, AlertTriangle, Sparkles, TrendingUp } from "lucide-react";
 import Badge from "../components/common/Badge";
 import EmptyState from "../components/common/EmptyState";
 import { formatCurrency } from "../data/constants";
+import { aiApi, analyticsApi } from "../services/api";
 import { buildInsights, getCurrentMonthKey, getFullMonthLabel } from "../utils/finance";
 
 export default function AiInsightsPage({
   transactions,
   budgets,
   settings,
+  isAuthenticated,
   onNavigate,
 }) {
-  const insights = buildInsights(transactions, budgets);
+  const [serverInsights, setServerInsights] = useState(null);
+  const [aiSummary, setAiSummary] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState("");
+
+  useEffect(() => {
+    if (!isAuthenticated || transactions.length === 0) {
+      setServerInsights(null);
+      setAiSummary("");
+      setAiError("");
+      return;
+    }
+
+    let cancelled = false;
+    analyticsApi
+      .insights()
+      .then((data) => {
+        if (!cancelled && data?.insights) setServerInsights(data.insights);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, transactions, budgets]);
+
+  async function handleGenerateGeminiInsights() {
+    setAiLoading(true);
+    setAiError("");
+    try {
+      const data = await aiApi.insights();
+      if (data?.insights) setServerInsights(data.insights);
+      setAiSummary(data?.aiSummary || "");
+    } catch (err) {
+      setAiError(err.message || "Could not generate Gemini insights right now.");
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  const insights = serverInsights || buildInsights(transactions, budgets);
   const currentLabel = getFullMonthLabel(getCurrentMonthKey());
 
   return (
@@ -51,12 +94,46 @@ export default function AiInsightsPage({
         </div>
       ) : (
         <>
-          <div className="alert alert-info">
-            <span>
-              <strong>Frontend Calculation Note:</strong> These insights are calculated locally
-              from your currently loaded records. Deeper personalized AI advice will be powered by
-              the Gemini API in the backend phase.
-            </span>
+          <div className="card">
+            <div className="row-between mb-2">
+              <div className="row-gap">
+                <span className="kpi-icon neutral">
+                  <Sparkles size={16} />
+                </span>
+                <div>
+                  <h3 className="card-title">Personalized Gemini AI Recommendations</h3>
+                  <p className="text-xs text-muted">
+                    {isAuthenticated
+                      ? "Generated on demand from your live MongoDB spending data."
+                      : "Sign in to generate live recommendations with Gemini API."}
+                  </p>
+                </div>
+              </div>
+              {isAuthenticated && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={aiLoading}
+                  onClick={handleGenerateGeminiInsights}
+                >
+                  {aiLoading ? "Generating..." : aiSummary ? "Refresh AI Advice" : "Generate AI Advice"}
+                </button>
+              )}
+            </div>
+            {aiError && <div className="alert alert-error mt-2">{aiError}</div>}
+            {aiSummary ? (
+              <div
+                className="text-secondary text-sm mt-2"
+                style={{ whiteSpace: "pre-line", lineHeight: 1.65 }}
+              >
+                {aiSummary}
+              </div>
+            ) : (
+              <p className="text-muted text-sm mt-2">
+                Click <strong>Generate AI Advice</strong> to receive 3 practical suggestions based on
+                your real spending and budgets.
+              </p>
+            )}
           </div>
 
           {/* Monthly summary banner */}

@@ -17,6 +17,7 @@ export default function ExpensesPage({
   transactions,
   overallBudgetLimit,
   settings,
+  expenseCategories = EXPENSE_CATEGORIES,
   onAddTransaction,
   onEditTransaction,
   onDeleteTransaction,
@@ -113,7 +114,7 @@ export default function ExpensesPage({
           </div>
 
           <div className="category-mini-grid">
-            {EXPENSE_CATEGORIES.map((cat) => {
+            {expenseCategories.map((cat) => {
               const amount = categoryTotals.find((c) => c.category === cat)?.amount || 0;
               return (
                 <div key={cat} className="category-mini-tile">

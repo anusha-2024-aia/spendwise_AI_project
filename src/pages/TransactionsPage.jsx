@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, Search, ArrowLeftRight } from "lucide-react";
 import TransactionTable from "../components/transactions/TransactionTable";
 import EmptyState from "../components/common/EmptyState";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from "../data/constants";
+import { transactionsApi } from "../services/api";
 import { filterByDateRange } from "../utils/finance";
 
 const PAGE_SIZE = 6;
@@ -11,6 +12,9 @@ const PAGE_SIZE = 6;
 export default function TransactionsPage({
   transactions,
   settings,
+  isAuthenticated,
+  incomeCategories = INCOME_CATEGORIES,
+  expenseCategories = EXPENSE_CATEGORIES,
   onAddTransaction,
   onEditTransaction,
   onDeleteTransaction,
@@ -23,9 +27,45 @@ export default function TransactionsPage({
   const [currentPage, setCurrentPage] = useState(1);
   const [pendingDelete, setPendingDelete] = useState(null);
 
-  const allCategories = Array.from(new Set([...INCOME_CATEGORIES, ...EXPENSE_CATEGORIES]));
+  const [serverResult, setServerResult] = useState(null);
+  const [listError, setListError] = useState("");
 
-  // Apply date, search, category, and type filters
+  // Query MongoDB directly with search, filters, sorting, and pagination when signed in
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setServerResult(null);
+      setListError("");
+      return;
+    }
+
+    let cancelled = false;
+    setListError("");
+
+    transactionsApi
+      .list({
+        search: searchQuery.trim(),
+        type: typeFilter,
+        category: categoryFilter,
+        dateRange,
+        sort: sortBy,
+        page: String(currentPage),
+        limit: String(PAGE_SIZE),
+      })
+      .then((data) => {
+        if (!cancelled) setServerResult(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setListError(err.message || "Could not load transactions.");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, transactions, searchQuery, typeFilter, categoryFilter, dateRange, sortBy, currentPage]);
+
+  const allCategories = Array.from(new Set([...incomeCategories, ...expenseCategories]));
+
+  // Local fallback used only in guest mode or before first server response
   const filtered = filterByDateRange(transactions, dateRange).filter((tx) => {
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
@@ -38,7 +78,6 @@ export default function TransactionsPage({
     return matchesSearch && matchesCategory && matchesType;
   });
 
-  // Sort results
   const sorted = [...filtered].sort((a, b) => {
     if (sortBy === "date-asc") return (a.date || "").localeCompare(b.date || "");
     if (sortBy === "amount-desc") return Number(b.amount) - Number(a.amount);
@@ -46,9 +85,15 @@ export default function TransactionsPage({
     return (b.date || "").localeCompare(a.date || "");
   });
 
-  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const useServer = Boolean(isAuthenticated && serverResult);
+  const totalCount = useServer ? serverResult.pagination.total : sorted.length;
+  const totalPages = useServer
+    ? serverResult.pagination.totalPages
+    : Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
-  const pageItems = sorted.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const pageItems = useServer
+    ? serverResult.transactions
+    : sorted.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   function resetFilters() {
     setSearchQuery("");
@@ -156,6 +201,12 @@ export default function TransactionsPage({
           </select>
         </div>
 
+        {listError && (
+          <div className="alert alert-error mb-3" role="alert">
+            <span>{listError}</span>
+          </div>
+        )}
+
         {/* Empty state vs No search results vs Table */}
         {transactions.length === 0 ? (
           <EmptyState
@@ -172,7 +223,7 @@ export default function TransactionsPage({
               </button>
             }
           />
-        ) : sorted.length === 0 ? (
+        ) : totalCount === 0 ? (
           <EmptyState
             icon={Search}
             title="No matching transactions found"
@@ -197,7 +248,7 @@ export default function TransactionsPage({
             <div className="pagination">
               <span>
                 Showing {(safePage - 1) * PAGE_SIZE + 1}–
-                {Math.min(safePage * PAGE_SIZE, sorted.length)} of {sorted.length} transactions
+                {Math.min(safePage * PAGE_SIZE, totalCount)} of {totalCount} transactions
               </span>
               <div className="pagination-controls">
                 <button

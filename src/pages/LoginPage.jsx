@@ -9,8 +9,9 @@ export default function LoginPage({ onLogin, onNavigate }) {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [forgotNotice, setForgotNotice] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
     setForgotNotice(false);
 
@@ -24,7 +25,14 @@ export default function LoginPage({ onLogin, onNavigate }) {
     }
 
     setErrorMessage("");
-    onLogin({ email: email.trim(), password, rememberMe });
+    setIsSubmitting(true);
+    try {
+      await onLogin({ email: email.trim(), password, rememberMe });
+    } catch (err) {
+      setErrorMessage(err.message || "Unable to sign in. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
@@ -118,8 +126,12 @@ export default function LoginPage({ onLogin, onNavigate }) {
             <span>Remember me for 30 days</span>
           </label>
 
-          <button type="submit" className="btn btn-primary btn-block">
-            Log In
+          <button
+            type="submit"
+            className="btn btn-primary btn-block"
+            disabled={isSubmitting}
+          >
+            {isSubmitting ? "Logging In..." : "Log In"}
           </button>
         </form>
       </div>

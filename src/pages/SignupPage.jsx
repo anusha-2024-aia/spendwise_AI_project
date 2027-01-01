@@ -10,6 +10,8 @@ export default function SignupPage({ onSignup, onNavigate }) {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [errors, setErrors] = useState({});
+  const [apiError, setApiError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   function validate() {
     const next = {};
@@ -28,13 +30,21 @@ export default function SignupPage({ onSignup, onNavigate }) {
     return next;
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
+    setApiError("");
     const validationErrors = validate();
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return;
 
-    onSignup({ name: fullName.trim(), email: email.trim(), password });
+    setIsSubmitting(true);
+    try {
+      await onSignup({ name: fullName.trim(), email: email.trim(), password });
+    } catch (err) {
+      setApiError(err.message || "Unable to create account. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   const hasErrors = Object.keys(errors).length > 0;
@@ -55,10 +65,12 @@ export default function SignupPage({ onSignup, onNavigate }) {
       </div>
 
       <div className="auth-card">
-        {hasErrors && (
+        {(hasErrors || apiError) && (
           <div className="alert alert-error mb-3" role="alert">
             <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
-            <span>Please fix the highlighted fields below before creating your account.</span>
+            <span>
+              {apiError || "Please fix the highlighted fields below before creating your account."}
+            </span>
           </div>
         )}
 
@@ -158,8 +170,12 @@ export default function SignupPage({ onSignup, onNavigate }) {
             )}
           </div>
 
-          <button type="submit" className="btn btn-primary btn-block mt-1">
-            Create Account
+          <button
+            type="submit"
+            className="btn btn-primary btn-block mt-1"
+            disabled={isSubmitting}
+          >
+            {isSubmitting ? "Creating Account..." : "Create Account"}
           </button>
         </form>
       </div>

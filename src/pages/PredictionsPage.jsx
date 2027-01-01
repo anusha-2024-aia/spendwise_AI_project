@@ -1,18 +1,47 @@
+import { useEffect, useState } from "react";
 import { LineChart, TrendingUp, Info, Gauge } from "lucide-react";
 import SummaryCard from "../components/dashboard/SummaryCard";
 import SimpleLineChart from "../components/charts/SimpleLineChart";
 import EmptyState from "../components/common/EmptyState";
 import { formatCurrency } from "../data/constants";
+import { analyticsApi } from "../services/api";
 import { buildPrediction } from "../utils/finance";
 
 export default function PredictionsPage({
   transactions,
   overallBudgetLimit,
   settings,
+  isAuthenticated,
   onNavigate,
   onLoadDemo,
 }) {
-  const prediction = buildPrediction(transactions);
+  const [serverPrediction, setServerPrediction] = useState(undefined);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setServerPrediction(undefined);
+      return;
+    }
+    let cancelled = false;
+    analyticsApi
+      .predictions()
+      .then((data) => {
+        if (!cancelled) {
+          setServerPrediction(data?.hasEnoughData ? data.prediction : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setServerPrediction(undefined);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, transactions]);
+
+  const prediction =
+    isAuthenticated && serverPrediction !== undefined
+      ? serverPrediction
+      : buildPrediction(transactions);
 
   return (
     <div className="stack-md">
@@ -41,13 +70,15 @@ export default function PredictionsPage({
                 >
                   Add Historical Expenses
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={onLoadDemo}
-                >
-                  Preview with Sample Data
-                </button>
+                {!isAuthenticated && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={onLoadDemo}
+                  >
+                    Preview with Sample Data
+                  </button>
+                )}
               </div>
             }
           />
